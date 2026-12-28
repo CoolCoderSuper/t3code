@@ -43,6 +43,13 @@ it.each([
     resources: "Fixture.app/Contents/Resources",
     executable: "Fixture.app/Contents/MacOS/Fixture",
   },
+  {
+    platform: "win32",
+    hostArch: "x64",
+    arch: 1,
+    resources: "resources",
+    executable: "Fixture.exe",
+  },
   { platform: "linux", hostArch: "x64", arch: 1, resources: "resources", executable: "fixture" },
 ])("prepares $platform/$hostArch cache", async ({ platform, hostArch, arch, ...layout }) => {
   const { spawnSync } = await import("node:child_process");
@@ -57,13 +64,27 @@ it.each([
     NodeFS.mkdirSync(dist, { recursive: true });
     NodeFS.mkdirSync(NodePath.dirname(helper), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dist, "binCli-fixture.mjs"), "export const answer = 42;");
-    NodeFS.writeFileSync(NodePath.join(dist, "server.mjs"), "export const answer = 43;");
+    const chunks =
+      platform === "win32" ? Array.from({ length: 8 }, (_, i) => `chunk-${i}.mjs`) : [];
+    for (const name of chunks) {
+      NodeFS.writeFileSync(NodePath.join(dist, name), "export const n = 1;");
+    }
+    NodeFS.writeFileSync(
+      NodePath.join(dist, "server.mjs"),
+      chunks.map((name) => `import "./${name}";`).join("\n") + "export const answer = 43;",
+    );
     NodeFS.writeFileSync(
       helper,
       `module.exports = require(${JSON.stringify(NodeURL.fileURLToPath(new URL("./server-compile-cache.ts", import.meta.url)))});`,
     );
     const hook = NodeURL.fileURLToPath(
       new URL("../prepare-server-compile-cache.cjs", import.meta.url),
+    );
+    if (platform === "win32")
+      NodeFS.writeFileSync(NodePath.join(root, layout.executable), "engine");
+    const engine = NodePath.join(
+      root,
+      platform === "win32" ? "cache-engine.exe" : layout.executable,
     );
     // Node stands in for the packaged engine.
     const result = spawnSync(
@@ -74,7 +95,8 @@ it.each([
       const childProcess = require("node:child_process");
       const spawn = childProcess.spawnSync;
       childProcess.spawnSync = (executable, args, options) => {
-        require("node:assert/strict").equal(executable, ${JSON.stringify(NodePath.join(root, layout.executable))});
+        require("node:assert/strict").equal(executable, ${JSON.stringify(engine)});
+        if (process.platform === "win32") require("node:assert/strict").equal(require("node:fs").readFileSync(executable, "utf8"), "engine");
         return spawn(process.execPath, args, options);
       };
       Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
@@ -88,13 +110,23 @@ it.each([
       { encoding: "utf8" },
     );
     expect(result.status, result.stderr).toBe(0);
+    if (platform === "win32") expect(NodeFS.existsSync(engine)).toBe(false);
     const manifest = JSON.parse(
       NodeFS.readFileSync(NodePath.join(resources, "server-compile-cache/manifest.json"), "utf8"),
     );
+    if (platform === "win32") {
+      // The fixture runner uses the host Node executable even when simulating a different target.
+      expect(manifest.entries).toHaveLength(manifest.runtime.includes("-win32-") ? 5 : 10);
+      expect(
+        NodeFS.readdirSync(NodePath.join(resources, "server-compile-cache")).filter((file) =>
+          /^[a-f0-9]{8}$/.test(file),
+        ),
+      ).toHaveLength(manifest.entries.length);
+    }
     expect(
-      manifest.entries.sort((a: { module: string }, b: { module: string }) =>
-        a.module.localeCompare(b.module),
-      ),
+      manifest.entries
+        .filter((entry: { module: string }) => !entry.module.includes("/chunk-"))
+        .sort((a: { module: string }, b: { module: string }) => a.module.localeCompare(b.module)),
     ).toEqual([
       {
         module: "app.asar/apps/server/dist/binCli-fixture.mjs",

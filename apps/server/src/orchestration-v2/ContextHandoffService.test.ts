@@ -1,3 +1,5 @@
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -27,6 +29,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(
+  Layer.provideMerge(Sqlite.layerMemory),
   Layer.provide(IdAllocator.layer),
   Layer.provide(NodeCrypto.layerSecureRandom),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
@@ -87,6 +90,11 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
   it.effect("prepares imported history for the first native v2 turn", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO provider_session_runtime
+        (thread_id, provider_name, adapter_key, status, last_seen_at, resume_cursor_json)
+        VALUES ('thread:legacy-context', 'claudeAgent', 'claudeAgent', 'stopped', '2026-01-01',
+          '{"threadId":"thread:legacy-context","resume":"original-claude-session"}')`;
       const handoff = yield* service.prepareLegacyImport({
         threadId: ThreadId.make("thread:legacy-context"),
         targetRunId: RunId.make("run:first-v2"),
@@ -106,6 +114,11 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
 
       assert.equal(handoff.strategy, "manual_context");
       assert.deepStrictEqual(handoff.fromProviderThreadIds, []);
+      assert.include(handoff.summaryText, 't3_thread_read({"threadId":"thread:legacy-context"})');
+      assert.include(
+        handoff.summaryText,
+        '{"provider":"claudeAgent","sessionId":"original-claude-session"}',
+      );
       assert.include(handoff.summaryText, "What did we decide?");
       assert.include(handoff.summaryText, "keep the migration lightweight");
     }),

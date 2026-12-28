@@ -1,3 +1,7 @@
+import { ensureLatitudeProjectCommand } from "../state/latitude";
+import { resolveDiscoveredServerUrl } from "../browser/browserTargetResolver";
+import { addBrowserSurface } from "./preview/addBrowserSurface";
+import { previewEnvironment } from "../state/preview";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -2355,6 +2359,56 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadRef?.environmentId ?? null,
     AuthPreviewOperateScope,
   );
+  const ensureLatitude = useAtomCommand(ensureLatitudeProjectCommand, { reportFailure: false });
+  const openLatitudePreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  // Embed URLs carry short-lived credentials. Only the tab identity belongs in persisted panel state.
+  const [latitudeUrls, setLatitudeUrls] = useState<Record<string, string>>({});
+  const addLatitudeSurface = useStableCallback(async () => {
+    if (!activeThreadRef || !activeProject || !activeThread || !canOperateThread) return;
+    const prepared = readPreparedConnection(activeThreadRef.environmentId);
+    const unavailable = () =>
+      toastManager.add({
+        title: gt`Latitude is unavailable`,
+        description: gt`Check the environment connection and Latitude service, then try again.`,
+        type: "error",
+      });
+    if (!prepared) {
+      unavailable();
+      return;
+    }
+    const result = await ensureLatitude({
+      prepared,
+      project: {
+        projectDir: activeThread.worktreePath ?? activeProject.workspaceRoot,
+        preferredName: activeProject.title,
+        theme: resolvedTheme,
+        ...(activeThread.worktreePath
+          ? {
+              workspaceRoot: activeProject.workspaceRoot,
+              ...(activeThread.branch ? { branch: activeThread.branch } : {}),
+            }
+          : {}),
+        createIfMissing: activeThreadRef.environmentId === primaryEnvironment?.environmentId,
+      },
+    });
+    if (result._tag === "Failure") {
+      unavailable();
+      return;
+    }
+    const url = resolveDiscoveredServerUrl(activeThreadRef.environmentId, result.value.publicUrl);
+    if (isPreviewSupportedInRuntime() && canOperatePreview) {
+      const opened = await addBrowserSurface({
+        threadRef: activeThreadRef,
+        openPreview: openLatitudePreview,
+        url,
+      });
+      if (opened._tag === "Failure") unavailable();
+      return;
+    }
+    const key = scopedThreadKey(activeThreadRef);
+    setLatitudeUrls((current) => ({ ...current, [key]: url }));
+    useRightPanelStore.getState().open(activeThreadRef, "latitude");
+  });
   const shownPreviewMiniPlayer =
     activeThreadRef &&
     activePreviewMiniPlayer &&
@@ -4088,6 +4142,8 @@ export default function ChatView(props: ChatViewProps) {
 
   const rightPanelContent = activeThreadRef ? (
     <ThreadRightPanelSurfaceContent
+      latitudeUrl={activeThreadKey ? latitudeUrls[activeThreadKey] : undefined}
+      onReconnectLatitude={addLatitudeSurface}
       surface={renderedRightPanelSurface}
       surfaces={renderedRightPanelSurfaces}
       activeSurfaceId={activeRightPanelSurface?.id ?? null}
@@ -5006,6 +5062,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
+          onAddLatitude={activeProject && canOperateThread ? addLatitudeSurface : undefined}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}

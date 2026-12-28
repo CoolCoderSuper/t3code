@@ -133,6 +133,19 @@ it.effect(
       assert.deepEqual(printed, [`Added project ${added?.id} (Alpha) at ${workspaceRoot}.`]);
       assert.equal(added?.title, "Alpha");
       assert.equal(added?.workspaceRoot, workspaceRoot);
+      yield* runCli([
+        "project",
+        "add",
+        workspaceRoot,
+        "--if-missing",
+        "--json",
+        "--base-dir",
+        baseDir,
+      ]);
+      assert.deepEqual(
+        (yield* readProjects(baseDir)).projects.map((project) => project.id),
+        [added?.id],
+      );
 
       yield* runCli(["project", "rename", workspaceRoot, "Beta", "--base-dir", baseDir]);
       assert.equal((yield* readProjects(baseDir)).projects[0]?.title, "Beta");

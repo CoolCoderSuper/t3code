@@ -472,10 +472,11 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
     | Path.Path
     | WorkspacePaths.WorkspacePaths
   >,
+  quietLogs = false,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel);
-  const minimumLogLevel = config.logLevel;
+  const minimumLogLevel = quietLogs ? "Error" : config.logLevel;
 
   return yield* Effect.gen(function* () {
     const output = yield* RunningServer.changeState({
@@ -521,12 +522,28 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
   );
 });
 
+const ProjectAddJsonOutput = Schema.Struct({
+  id: ProjectId,
+  title: Schema.String,
+  workspaceRoot: Schema.String,
+  created: Schema.Boolean,
+});
+const encodeProjectAddJson = Schema.encodeSync(Schema.fromJsonString(ProjectAddJsonOutput));
+
 const projectAddCommand = Command.make("add", {
   ...projectLocationFlags,
   workspaceRoot: Argument.String("path").pipe(
     Argument.withDescription("Workspace root to add as a project."),
   ),
   title: Flag.String("title").pipe(Flag.withDescription("Optional project title."), Flag.optional),
+  ifMissing: Flag.Boolean("if-missing").pipe(
+    Flag.withDescription("Succeed when the workspace is already registered."),
+    Flag.withDefault(false),
+  ),
+  json: Flag.Boolean("json").pipe(
+    Flag.withDescription("Print the project identity as JSON."),
+    Flag.withDefault(false),
+  ),
   track: Flag.String("track").pipe(
     Flag.withDescription(
       "A folder outside the path that the project also works in. Repositories inside the path are found on their own. Repeat for more.",
@@ -606,12 +623,29 @@ const projectAddCommand = Command.make("add", {
             ...(title === undefined ? {} : { title }),
             ...(added.length === 0 ? {} : { trackedFolders: [...kept, ...added] }),
           });
+          if (flags.json)
+            return encodeProjectAddJson({
+              id: existingProject.id,
+              title: title ?? existingProject.title,
+              workspaceRoot,
+              created: false,
+            });
           const unarchived = `Unarchived project ${existingProject.id} (${title ?? existingProject.title}) at ${workspaceRoot}.`;
           return added.length === 0
             ? unarchived
             : `${unarchived} It now also covers ${added.length} more ${added.length === 1 ? "folder" : "folders"}.`;
         }
         if (existingProject) {
+          if (flags.ifMissing) {
+            return flags.json
+              ? encodeProjectAddJson({
+                  id: existingProject.id,
+                  title: existingProject.title,
+                  workspaceRoot,
+                  created: false,
+                })
+              : `Project ${existingProject.id} (${existingProject.title}) is already registered at ${workspaceRoot}.`;
+          }
           return yield* new ProjectAlreadyExistsError({
             operation: "addProject",
             projectId: existingProject.id,
@@ -642,12 +676,15 @@ const projectAddCommand = Command.make("add", {
           workspaceRoot,
           ...(trackedFolders.length === 0 ? {} : { trackedFolders }),
         });
+        if (flags.json)
+          return encodeProjectAddJson({ id: projectId, title, workspaceRoot, created: true });
         const added = `Added project ${projectId} (${title}) at ${workspaceRoot}.`;
         if (trackedFolders.length > 0) {
           return `${added} It also covers ${trackedFolders.length} other ${trackedFolders.length === 1 ? "folder" : "folders"}.`;
         }
         return added;
       }),
+      flags.json,
     );
   }),
 );

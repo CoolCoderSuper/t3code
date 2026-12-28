@@ -53,6 +53,11 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   }
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "t3-release-cache-"));
   env.T3CODE_HOME = state;
+  // On Windows the image can stay locked after exit, blocking electron-builder's
+  // resource edits. Run a disposable copy next to Electron's DLLs and resources.
+  const engine =
+    electronPlatformName === "win32" ? path.join(appOutDir, "cache-engine.exe") : executable;
+  let copied = false;
   let result;
   try {
     // Run a script file, not -e: -e defines a global __filename of "[eval]", which
@@ -62,9 +67,14 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
       runner,
       `require(${JSON.stringify(helper)}).generatePreparedServerCache(${JSON.stringify(resources)}).then(()=>process.exit(0),e=>{console.error(e);process.exit(1)})`,
     );
-    result = spawnSync(executable, [runner], { env, encoding: "utf8", timeout: 120000 });
+    if (engine !== executable) {
+      fs.copyFileSync(executable, engine, fs.constants.COPYFILE_EXCL);
+      copied = true;
+    }
+    result = spawnSync(engine, [runner], { env, encoding: "utf8", timeout: 120000 });
   } finally {
     fs.rmSync(state, { recursive: true, force: true });
+    if (copied) fs.rmSync(engine, { recursive: true, force: true, maxRetries: 10 });
   }
   if (result.status !== 0)
     throw new Error(`Server compile cache generation failed: ${result.error || result.stderr}`);

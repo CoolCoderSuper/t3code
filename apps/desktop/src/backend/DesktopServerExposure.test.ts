@@ -92,6 +92,7 @@ function layerEnvironmentFor(baseDir: string, env: Record<string, string | undef
 
 function layer(input: {
   readonly baseDir: string;
+  readonly routedIpv4Address?: string | null;
   readonly networkInterfaces?: DesktopNetworkInterfaces.NetworkInterfaces;
   readonly env?: Record<string, string | undefined>;
   readonly spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
@@ -101,6 +102,7 @@ function layer(input: {
   const env = { T3CODE_HOME: input.baseDir, ...input.env };
   const layerEnvironment = layerEnvironmentFor(input.baseDir, env);
   const layerNetwork = Layer.succeed(DesktopNetworkInterfaces.DesktopNetworkInterfaces, {
+    readRoutedIpv4Address: Effect.succeed(input.routedIpv4Address ?? null),
     read: Effect.succeed(input.networkInterfaces ?? emptyNetworkInterfaces),
   });
 
@@ -131,6 +133,7 @@ const withHarness = <A, E, R>(
   spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>,
   desktopSettingsLayer?: Layer.Layer<DesktopAppSettings.DesktopAppSettings>,
   managedPolicyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>,
+  routedIpv4Address: string | null = null,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -141,6 +144,7 @@ const withHarness = <A, E, R>(
       Effect.provide(
         layer({
           baseDir,
+          routedIpv4Address,
           networkInterfaces,
           env,
           ...(spawnerLayer ? { spawnerLayer } : {}),
@@ -152,6 +156,28 @@ const withHarness = <A, E, R>(
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped);
 
 describe("DesktopServerExposure", () => {
+  it.effect("advertises the default route over the first interface even after refreshing", () =>
+    withHarness(
+      {
+        ...lanNetworkInterfaces,
+        wifi: [{ address: "192.168.5.7", family: "IPv4", internal: false }],
+      },
+      Effect.gen(function* () {
+        const exposure = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setServerExposureMode("network-accessible");
+        const initial = yield* exposure.configureFromSettings({ port: 4173 });
+        assert.equal(initial.endpointUrl, "http://192.168.5.7:4173");
+        assert.equal((yield* exposure.getState).endpointUrl, initial.endpointUrl);
+      }),
+      {},
+      undefined,
+      undefined,
+      undefined,
+      "192.168.5.7",
+    ),
+  );
+
   it.effect("serves a network that connects after launch without a restart", () => {
     const networkInterfaces: Record<string, DesktopNetworkInterfaces.NetworkInterfaces[string]> =
       {};

@@ -2196,7 +2196,7 @@ function windowsVswherePrerequisiteScript(arch: typeof BuildArch.Type): string {
   return [
     "$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'",
     "if (!(Test-Path $vswhere)) { exit 1 }",
-    `$install = & $vswhere -latest -products * -requires ${toolComponents.join(" ")} -property installationPath`,
+    `$install = & $vswhere -latest -prerelease -products * -requires ${toolComponents.join(" ")} -property installationPath`,
     "if (!$install) { exit 1 }",
     "$kitsRoot = Get-ItemPropertyValue 'HKLM:\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue",
     "if (!$kitsRoot -or !(Test-Path (Join-Path $kitsRoot 'Lib'))) { exit 1 }",
@@ -2249,44 +2249,26 @@ export const preflightWindowsDesktopBuild = Effect.fn("preflightWindowsDesktopBu
   },
 );
 
-function trimTrailingSeparators(value: string): string {
-  let end = value.length;
-  while (end > 1 && (value[end - 1] === "/" || value[end - 1] === "\\")) end -= 1;
-  return value.slice(0, end);
-}
+export function renderBundleResolutionGuard(allowedRoot: string): string {
+  return `"use strict";
+const { registerHooks } = require("node:module");
+const path = require("node:path");
+const { fileURLToPath } = require("node:url");
+const allowedRoot = ${JSON.stringify(allowedRoot)};
 
-/** Stop UNC ancestor walks at the share; a bare server is not a directory root. */
-function uncShareRootLength(value: string): number {
-  const isUnc = value.startsWith("\\\\") || value.startsWith("//");
-  if (!isUnc) return 0;
-  const separator = /[\\/]/;
-  const serverEnd = value.slice(2).search(separator);
-  if (serverEnd < 0) return value.length;
-  const shareStart = 2 + serverEnd + 1;
-  const shareEnd = value.slice(shareStart).search(separator);
-  return shareEnd < 0 ? value.length : shareStart + shareEnd;
-}
-
-export function ancestorNodeModulesPaths(
-  startDir: string,
-  separator: string,
-): ReadonlyArray<string> {
-  // Splitting/rebuilding can lose UNC or drive roots; preserve their prefixes with lastIndexOf.
-  const paths: string[] = [];
-  let current = trimTrailingSeparators(startDir);
-  const uncRootLength = uncShareRootLength(current);
-  for (;;) {
-    const cut = Math.max(current.lastIndexOf("/"), current.lastIndexOf("\\"));
-    if (cut < 0 || (uncRootLength > 0 && cut < uncRootLength)) break;
-    const parent = cut === 0 ? current.slice(0, 1) : current.slice(0, cut);
-    if (parent === current) break;
-    paths.push(
-      parent.endsWith(separator) ? `${parent}node_modules` : `${parent}${separator}node_modules`,
-    );
-    if (cut === 0) break;
-    current = parent;
-  }
-  return paths;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    if (!result.url.startsWith("file:")) return result;
+    const resolvedPath = fileURLToPath(result.url);
+    const relative = path.relative(allowedRoot, resolvedPath);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      throw new Error("Bundle self-containment check blocked resolution outside the packaged tree: " + resolvedPath);
+    }
+    return result;
+  },
+});
+`;
 }
 
 const NativeMarkerManifest = Schema.Struct({
@@ -2426,15 +2408,11 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     });
     yield* copyDirectoryPreservingSymlinks(extractedApp, probeApp);
 
-    // Ancestor node_modules could satisfy missing packaged dependencies and hide a broken stage.
-    for (const candidate of ancestorNodeModulesPaths(probeApp, path.sep)) {
-      if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
-        return yield* new BundleNotSelfContainedError({
-          exitCode: -1,
-          output: `Refusing to report success: ${candidate} is visible from the probe directory, so bare imports could resolve outside the packaged tree. Remove or rename it, or point TMPDIR somewhere without one.`,
-        });
-      }
-    }
+    // Node walks parent node_modules directories even with global search paths
+    // disabled. Enforce the package boundary in the resolver so the check stays
+    // isolated when an OS temp directory lives below a user's node_modules.
+    const resolutionGuard = path.join(probeRoot, "resolution-guard.cjs");
+    yield* fs.writeFileString(resolutionGuard, renderBundleResolutionGuard(probeApp));
 
     const entryPoint = path.join(probeApp, "apps/server/dist/bin.mjs");
     if (!(yield* fs.exists(entryPoint).pipe(Effect.orElseSucceed(() => false)))) {
@@ -2448,7 +2426,7 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
       ChildProcess.make(
         process.execPath,
         // Clearing NODE_PATH leaves CommonJS global fallbacks; disable them so host packages cannot satisfy missing dependencies.
-        ["--no-global-search-paths", entryPoint, "--version"],
+        ["--require", resolutionGuard, "--no-global-search-paths", entryPoint, "--version"],
         {
           cwd: probeApp,
           stdout: "pipe",

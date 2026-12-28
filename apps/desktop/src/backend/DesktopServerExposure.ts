@@ -97,6 +97,7 @@ const isHttpsEndpointUrl = (value: string): boolean => {
 const resolveLanAdvertisedHost = (
   networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces,
   explicitHost: string | undefined,
+  routedIpv4Address: string | null,
 ): string | null => {
   const normalizedExplicitHost = normalizeOptionalHost(explicitHost);
   if (normalizedExplicitHost) {
@@ -113,6 +114,7 @@ const resolveLanAdvertisedHost = (
   );
   // An isolated `br-*` bridge can be listed before the NIC, so `br-*` is the last real choice.
   const preferred =
+    lanAddresses.find(({ address }) => address === routedIpv4Address) ??
     lanAddresses.find(({ name }) => !isHostOnlyInterface(name) && !name.startsWith("br-")) ??
     lanAddresses.find(({ name }) => !isHostOnlyInterface(name)) ??
     lanAddresses[0];
@@ -123,6 +125,7 @@ const resolveDesktopServerExposure = (input: {
   readonly mode: DesktopServerExposureMode;
   readonly port: number;
   readonly networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces;
+  readonly routedIpv4Address: string | null;
   readonly advertisedHostOverride?: string;
 }): ResolvedDesktopServerExposure => {
   const localHttpUrl = `http://${DESKTOP_LOOPBACK_HOST}:${input.port}`;
@@ -142,6 +145,7 @@ const resolveDesktopServerExposure = (input: {
   const advertisedHost = resolveLanAdvertisedHost(
     input.networkInterfaces,
     input.advertisedHostOverride,
+    input.routedIpv4Address,
   );
 
   return {
@@ -323,6 +327,7 @@ const initialRuntimeState = (): RuntimeState =>
       mode: DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS.serverExposureMode,
       port: 0,
       networkInterfaces: {},
+      routedIpv4Address: null,
     }),
     port: 0,
   });
@@ -378,6 +383,7 @@ function resolveRuntimeState(input: {
   readonly settings: DesktopAppSettings.DesktopSettings;
   readonly port: number;
   readonly networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces;
+  readonly routedIpv4Address: string | null;
   readonly advertisedHostOverride: Option.Option<string>;
 }): ResolvedRuntimeState {
   const advertisedHostOverride = Option.getOrUndefined(input.advertisedHostOverride);
@@ -385,6 +391,7 @@ function resolveRuntimeState(input: {
     mode: input.requestedMode,
     port: input.port,
     networkInterfaces: input.networkInterfaces,
+    routedIpv4Address: input.routedIpv4Address,
     ...(advertisedHostOverride ? { advertisedHostOverride } : {}),
   });
   const unavailable =
@@ -414,6 +421,7 @@ const withCurrentAdvertisedHost = (
   state: RuntimeState,
   networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces,
   advertisedHostOverride: Option.Option<string>,
+  routedIpv4Address: string | null,
 ): RuntimeState => {
   if (state.mode !== "network-accessible") {
     return state;
@@ -423,6 +431,7 @@ const withCurrentAdvertisedHost = (
     mode: state.mode,
     port: state.port,
     networkInterfaces,
+    routedIpv4Address,
     ...(override ? { advertisedHostOverride: override } : {}),
   });
   return {
@@ -493,12 +502,19 @@ export const make = Effect.gen(function* () {
       ? settings
       : { ...settings, serverExposureMode: "local-only" as const, tailscaleServeEnabled: false };
 
-  const readCurrentState = (currentNetworkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces) =>
-    Ref.get(stateRef).pipe(
-      Effect.map((state) =>
-        withCurrentAdvertisedHost(state, currentNetworkInterfaces, config.desktopLanHostOverride),
-      ),
+  const readCurrentState = Effect.fn("desktop.serverExposure.readCurrentState")(function* (
+    currentNetworkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces,
+  ) {
+    const state = yield* Ref.get(stateRef);
+    if (state.mode !== "network-accessible") return state;
+    const route = yield* networkInterfaces.readRoutedIpv4Address;
+    return withCurrentAdvertisedHost(
+      state,
+      currentNetworkInterfaces,
+      config.desktopLanHostOverride,
+      route,
     );
+  });
 
   const getState = readNetworkInterfaces.pipe(
     Effect.flatMap(readCurrentState),
@@ -518,6 +534,7 @@ export const make = Effect.gen(function* () {
         settings: withinPolicy(settings),
         port,
         networkInterfaces: currentNetworkInterfaces,
+        routedIpv4Address: yield* networkInterfaces.readRoutedIpv4Address,
         advertisedHostOverride: config.desktopLanHostOverride,
       });
       yield* Ref.set(stateRef, resolved.state);
@@ -541,6 +558,7 @@ export const make = Effect.gen(function* () {
       settings: withinPolicy(nextSettings),
       port: previous.port,
       networkInterfaces: currentNetworkInterfaces,
+      routedIpv4Address: yield* networkInterfaces.readRoutedIpv4Address,
       advertisedHostOverride: config.desktopLanHostOverride,
     });
 

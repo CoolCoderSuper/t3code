@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher and module resolution to inspect electron-builder.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
@@ -28,6 +29,7 @@ import {
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  renderBundleResolutionGuard,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -1249,3 +1251,55 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 });
+
+it.effect("blocks module resolution outside the packaged tree", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-resolution-guard-" });
+      const app = path.join(root, "app");
+      const guard = path.join(root, "resolution-guard.cjs");
+      const entry = path.join(app, "entry.mjs");
+      const localPackage = path.join(app, "node_modules/local-package");
+      const externalPackage = path.join(root, "node_modules/external-package");
+
+      yield* fs.makeDirectory(localPackage, { recursive: true });
+      yield* fs.makeDirectory(externalPackage, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(localPackage, "package.json"),
+        '{"type":"module","exports":"./index.js"}',
+      );
+      yield* fs.writeFileString(path.join(localPackage, "index.js"), "export default true;\n");
+      yield* fs.writeFileString(
+        path.join(externalPackage, "package.json"),
+        '{"type":"module","exports":"./index.js"}',
+      );
+      yield* fs.writeFileString(path.join(externalPackage, "index.js"), "export default true;\n");
+      yield* fs.writeFileString(guard, renderBundleResolutionGuard(app));
+
+      yield* fs.writeFileString(entry, 'import "local-package";\n');
+      const localResult = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["--require", guard, entry],
+        {
+          cwd: app,
+          encoding: "utf8",
+        },
+      );
+      assert.equal(localResult.status, 0, localResult.stderr);
+
+      yield* fs.writeFileString(entry, 'import "external-package";\n');
+      const externalResult = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["--require", guard, entry],
+        { cwd: app, encoding: "utf8" },
+      );
+      assert.notEqual(externalResult.status, 0);
+      assert.include(
+        externalResult.stderr,
+        "Bundle self-containment check blocked resolution outside the packaged tree",
+      );
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);

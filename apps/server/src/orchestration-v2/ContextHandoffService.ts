@@ -1,3 +1,4 @@
+import * as SqlClient from "effect/sql/SqlClient";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -396,7 +397,11 @@ export function makeSideChatContext(input: {
 export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff): boolean =>
   handoff.strategy === "manual_context" && handoff.transferId != null;
 
-function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
+function makeLegacyImportSummary(
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+  threadId: ThreadId,
+  source?: { provider: string; sessionId: unknown },
+): string {
   const sections = items.flatMap((item) => {
     switch (item.type) {
       case "user_message":
@@ -407,8 +412,24 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
         return [];
     }
   });
-  const header =
-    "Imported conversation history from before this thread ran here. Use it as context; do not repeat it unless the user asks.";
+  const reference =
+    source &&
+    typeof source.sessionId === "string" &&
+    /^[a-zA-Z0-9._:-]{1,256}$/.test(source.sessionId)
+      ? escapeHandoffJson({ provider: source.provider, sessionId: source.sessionId })
+      : null;
+  const header = [
+    "Migrated from T3 v1. Only recent messages may be included. Use this history as context and do not repeat it unless asked.",
+    "For missing decisions or requirements, use t3_thread_read(" +
+      escapeHandoffJson({ threadId }) +
+      ") if available. Check relevant history before asking the user to repeat information.",
+    ...(reference
+      ? [
+          "If tool calls or execution details are missing, consult this original session's history only if available and permitted (read-only): " +
+            reference,
+        ]
+      : []),
+  ].join("\n");
   const maxChars = 32_000;
   const selected: Array<string> = [];
   let remaining = maxChars - header.length - 2;
@@ -606,6 +627,7 @@ export function pastedTextSources(
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const sql = yield* SqlClient.SqlClient;
     const observe = yield* HistoryReads.HistoryReads;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const historyBudget = handoffByteCap(
@@ -622,6 +644,20 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly createdAt: DateTime.Utc;
       }) {
+        // V1 runtime rows survive the cutover. Claude's threadId is T3's own ID.
+        const [source] = yield* sql<{ provider: string; sessionId: unknown }>`
+          SELECT provider_name AS provider,
+            CASE WHEN json_valid(resume_cursor_json) THEN
+              CASE provider_name
+                WHEN 'codex' THEN json_extract(resume_cursor_json, '$.threadId')
+                WHEN 'claudeAgent' THEN json_extract(resume_cursor_json, '$.resume')
+                ELSE json_extract(resume_cursor_json, '$.sessionId')
+              END
+            END AS sessionId
+          FROM provider_session_runtime
+          WHERE thread_id = ${input.threadId}
+            AND provider_name IN ('codex', 'claudeAgent', 'cursor', 'grok', 'opencode')
+        `.pipe(Effect.orElseSucceed(() => []));
         const handoffId = yield* idAllocator.allocate
           .contextHandoff({
             threadId: input.threadId,
@@ -665,7 +701,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           strategy: "manual_context",
           status: "ready",
           summaryMessageId: null,
-          summaryText: makeLegacyImportSummary(input.items),
+          summaryText: makeLegacyImportSummary(input.items, input.threadId, source),
           history: {
             messages: selected.messages,
             coverage,

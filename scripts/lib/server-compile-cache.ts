@@ -166,14 +166,31 @@ export async function generatePreparedServerCache(resourcesInput: string): Promi
   await import(NodeURL.pathToFileURL(NodePath.join(dist, server)).href);
   NodeModule.flushCompileCache();
   const active = NodeModule.getCompileCacheDir()!;
-  const entries = files
+  const candidates = files
     .filter((file) => file.endsWith(".mjs"))
     .flatMap((file) => {
       const key = cacheKey(active, NodePath.join(dist, file));
       if (!NodeFS.existsSync(NodePath.join(active, key))) return [];
-      NodeFS.copyFileSync(NodePath.join(active, key), NodePath.join(prepared, key));
       return [{ module: `${archive}/apps/server/dist/${file}`, file: key }];
     });
+  // NSIS counts every loose cache file. Keep the entry points and three largest
+  // bytecode files on Windows, leaving room for the manifest and WSL archive.
+  const entries =
+    process.platform === "win32"
+      ? candidates
+          .map((entry) => ({
+            entry,
+            size: [cli, server].some((file) => entry.module.endsWith(`/${file}`))
+              ? Number.MAX_SAFE_INTEGER
+              : NodeFS.statSync(NodePath.join(active, entry.file)).size,
+          }))
+          .sort((a, b) => b.size - a.size)
+          .slice(0, 5)
+          .map(({ entry }) => entry)
+      : candidates;
+  for (const entry of entries) {
+    NodeFS.copyFileSync(NodePath.join(active, entry.file), NodePath.join(prepared, entry.file));
+  }
   if (![cli, server].every((file) => entries.some((entry) => entry.module.endsWith(`/${file}`))))
     throw new Error("Packaged engine cache key format is unsupported");
   NodeFS.writeFileSync(

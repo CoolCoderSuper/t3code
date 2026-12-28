@@ -192,6 +192,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "connect_device_revoke_failed",
   "project_snapshot_failed",
   "project_mutation_failed",
+  "latitude_project_ensure_failed",
   "orchestration_snapshot_failed",
   "orchestration_thread_snapshot_failed",
   "orchestration_thread_bounded_snapshot_failed",
@@ -526,6 +527,23 @@ export const EnvironmentCloudPreferencesRequest = Schema.Struct({
 });
 export type EnvironmentCloudPreferencesRequest = typeof EnvironmentCloudPreferencesRequest.Type;
 
+export const LatitudeProjectEnsureRequest = Schema.Struct({
+  projectDir: TrimmedNonEmptyString,
+  preferredName: TrimmedNonEmptyString,
+  theme: Schema.Literals(["light", "dark"]),
+  workspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(TrimmedNonEmptyString),
+  createIfMissing: Schema.optional(Schema.Boolean),
+});
+export type LatitudeProjectEnsureRequest = typeof LatitudeProjectEnsureRequest.Type;
+
+export const LatitudeProjectEnsureResult = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  publicUrl: TrimmedNonEmptyString,
+  created: Schema.Boolean,
+});
+export type LatitudeProjectEnsureResult = typeof LatitudeProjectEnsureResult.Type;
+
 export const AuthPairingLinkRevokeResult = Schema.Struct({
   revoked: Schema.Boolean,
 });
@@ -750,6 +768,14 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
 ] as const;
 
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
+  .add(
+    HttpApiEndpoint.post("ensureLatitudeProject", "/api/integrations/latitude/projects/ensure", {
+      headers: OptionalBearerHeaders,
+      payload: LatitudeProjectEnsureRequest,
+      success: LatitudeProjectEnsureResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     HttpApiEndpoint.get("shellSnapshot", "/api/orchestration/shell", {
       headers: OrchestrationProtocolHeaders,

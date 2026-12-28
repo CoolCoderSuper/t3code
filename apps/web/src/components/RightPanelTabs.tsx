@@ -33,6 +33,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  Map as LatitudeIcon,
   Bot,
   CircleDotIcon,
   Smartphone,
@@ -174,6 +175,7 @@ export interface RightPanelTabsProps {
   onAddPullRequests: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
+  onAddLatitude?: (() => void) | undefined;
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
@@ -369,6 +371,7 @@ function RightPanelEmptyState(props: {
   onAddPullRequests: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
+  onAddLatitude?: (() => void) | undefined;
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
@@ -447,6 +450,19 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddLatitude
+      ? [
+          {
+            label: msg("Latitude"),
+            description: msg("Open this workspace in Latitude."),
+            icon: LatitudeIcon,
+            shortcut: "G",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddLatitude,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -672,6 +688,8 @@ function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return resolve(msg("Linked items"));
+    case "latitude":
+      return resolve(msg("Latitude"));
     case "subagents":
       return resolve(msg("Subagents"));
     case "issue":
@@ -776,6 +794,8 @@ function SurfaceIcon({
       );
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
+    case "latitude":
+      return <LatitudeIcon className="size-3 shrink-0" />;
     case "subagents":
       return (
         <>
@@ -1430,6 +1450,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddLatitude
+      ? [
+          {
+            label: msg("Latitude"),
+            icon: LatitudeIcon,
+            shortcut: "G",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddLatitude,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -2000,6 +2032,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
+            onAddLatitude={props.onAddLatitude}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}

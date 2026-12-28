@@ -1,4 +1,5 @@
-import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ensureLatitudeProject } from "../integrations/latitude.ts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { OrchestrationV2ThreadBoundedSnapshot } from "@t3tools/contracts/orchestrationV2";
@@ -213,6 +214,18 @@ export const layer = HttpApiBuilder.group(
     );
 
     return handlers
+      .handle(
+        "ensureLatitudeProject",
+        Effect.fn("environment.integrations.latitude.ensureProject")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* ensureLatitudeProject(args.payload).pipe(
+            Effect.catch((cause) =>
+              failEnvironmentInternal("latitude_project_ensure_failed", cause),
+            ),
+          );
+        }),
+      )
       .handle(
         "shellSnapshot",
         Effect.fn("environment.orchestration.shellSnapshot")(function* (args) {

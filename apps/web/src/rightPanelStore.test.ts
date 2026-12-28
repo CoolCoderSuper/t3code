@@ -46,6 +46,16 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("keeps Latitude as a singleton web surface", () => {
+    useRightPanelStore.getState().open(refA, "latitude");
+    useRightPanelStore.getState().open(refA, "latitude");
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "latitude",
+      surfaces: [{ id: "latitude", kind: "latitude" }],
+    });
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

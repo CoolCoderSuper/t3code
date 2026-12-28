@@ -78,6 +78,8 @@ interface RightPanelFileProps {
 }
 
 interface RightPanelSurfaceContentProps {
+  readonly latitudeUrl?: string | undefined;
+  readonly onReconnectLatitude?: () => void;
   readonly surface: RightPanelSurface | null;
   /** Every open tab of this panel; a kept document leaves when its tab closes. */
   readonly surfaces: ReadonlyArray<RightPanelSurface>;
@@ -406,6 +408,25 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         <Suspense fallback={null}>
           <ThreadPullRequestsPanel threadRef={threadRef} />
         </Suspense>
+      );
+    case "latitude":
+      return props.latitudeUrl ? (
+        <iframe
+          src={props.latitudeUrl}
+          title={gt`Latitude`}
+          className="min-h-0 w-full flex-1 border-0 bg-background"
+          allow="clipboard-read; clipboard-write"
+          // oxlint-disable-next-line react/iframe-missing-sandbox -- Latitude uses its own origin and needs cookies and scripts for the embed session.
+          sandbox="allow-downloads allow-forms allow-modals allow-popups allow-same-origin allow-scripts"
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <button
+            type="button"
+            onClick={props.onReconnectLatitude}
+          >{gt`Reconnect Latitude`}</button>
+        </div>
       );
     case "subagents":
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
